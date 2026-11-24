@@ -1,6 +1,6 @@
 # SherlockFree
 
-**Live site:** https://dave870-coder.github.io/Sherlock_Free/
+**Site URL after deployment:** https://dave870-coder.github.io/Sherlock_Free/
 
 SherlockFree is a free, static profile-link finder for accounts you own or are authorized to check. It creates links across 64 popular sites and checks GitHub through its public API. It has no backend and can be hosted on GitHub Pages.
 
