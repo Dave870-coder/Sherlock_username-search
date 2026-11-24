@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0f172a">
+    <meta name="description" content="Find your public profile links across 64 popular sites with SherlockFree.">
+    <title>SherlockFree — Username Search</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="./style.css">
+    <script defer src="./app.js"></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="#" aria-label="SherlockFree home">
+          <span class="brand-mark" aria-hidden="true">S</span>
+          <span class="brand-copy">
+            <span class="brand-name">Sherlock<span>Free</span></span>
+            <span class="brand-tagline">Free Username Search - Find public profiles</span>
+          </span>
+        </a>
+        <span class="site-count">64 sites</span>
+      </div>
+    </header>
+
+    <main class="container main-content">
+      <section class="hero" aria-labelledby="page-title">
+        <p class="eyebrow">One username, across the web</p>
+        <h1 id="page-title" class="hero-title">Find your footprint.</h1>
+        <p class="hero-description">Check your own username across popular platforms. GitHub is checked automatically; use Visit or Search web for other sites, then mark your result.</p>
+
+        <form id="searchForm" class="search-panel" novalidate>
+          <label class="input-label" for="usernameInput">Username to search</label>
+          <div class="input-wrap">
+            <span class="input-prefix" aria-hidden="true">@</span>
+            <input id="usernameInput" class="username-input" type="text" name="username" placeholder="e.g. sherlock_123" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="30" aria-describedby="usernameHelp searchError">
+          </div>
+          <button id="searchBtn" class="search-button" type="submit" disabled>
+            <span aria-hidden="true">⌕</span>
+            <span>Loading sites…</span>
+          </button>
+          <p id="usernameHelp" class="username-help">3–30 characters: letters, numbers, underscores, periods, or hyphens.</p>
+        </form>
+        <label class="ownership-consent" for="ownershipConsent">
+          <input id="ownershipConsent" type="checkbox" aria-describedby="searchError">
+          <span>This is my username or I have permission to check it.</span>
+        </label>
+        <details class="platform-options">
+          <summary class="platform-options-summary">
+            <span>Choose platforms <span class="optional-label">(optional)</span></span>
+            <span id="selectedSiteCount" class="selected-site-count">Loading sites…</span>
+          </summary>
+          <div class="platform-options-panel">
+            <p class="platform-help">Choose which profile links to include. GitHub is the only site checked automatically.</p>
+            <fieldset id="platformControls" class="platform-controls" disabled>
+              <legend class="visually-hidden">Platforms to include in the search</legend>
+              <div class="platform-actions">
+                <button id="selectAllSites" class="platform-action" type="button">Select all</button>
+                <button id="clearAllSites" class="platform-action" type="button">Clear all</button>
+              </div>
+              <label class="platform-filter-label" for="platformFilter">Filter platforms</label>
+              <input id="platformFilter" class="platform-filter" type="search" placeholder="Type a site name">
+              <div id="platformList" class="platform-list"></div>
+            </fieldset>
+          </div>
+        </details>
+        <p id="searchError" class="search-error" role="alert"></p>
+        <div class="history-list" id="historyContainer" aria-label="Recent searches"></div>
+      </section>
+
+      <section id="resultsSection" class="results-section" aria-label="Search results" hidden>
+        <div class="results-heading-row">
+          <h2 id="resultsHeading" class="results-heading" tabindex="-1">Results for <span id="resultsUsername"></span></h2>
+          <button id="newSearchBtn" class="new-search-button" type="button">New search</button>
+        </div>
+        <p id="resultScope" class="result-scope">Only GitHub is automatically verified. Each card also offers a user-triggered web search; search results are not proof that an account exists.</p>
+        <div class="stats-grid">
+          <article class="stat-card"><span class="stat-label">Sites listed</span><strong id="sitesListed" class="stat-value">0</strong></article>
+          <article class="stat-card"><span class="stat-label">Found</span><strong id="foundCount" class="stat-value positive">0</strong></article>
+          <article class="stat-card"><span class="stat-label">Not found</span><strong id="notFoundCount" class="stat-value negative">0</strong></article>
+          <article class="stat-card"><span class="stat-label">Needs your check</span><strong id="manualCount" class="stat-value">0</strong></article>
+        </div>
+
+        <div id="progressPanel" class="progress-panel">
+          <div class="progress-meta">
+            <span id="progressLabel" class="progress-label">Preparing GitHub check…</span>
+            <span id="progressPercent" class="progress-percent">0%</span>
+          </div>
+          <div id="progressTrack" class="progress-track" role="progressbar" aria-label="GitHub automatic check progress" aria-valuemin="0" aria-valuemax="1" aria-valuenow="0">
+            <div id="progressBar" class="progress-bar"></div>
+          </div>
+        </div>
+
+        <div id="matchSummary" class="match-summary" aria-live="polite"></div>
+
+        <div class="results-toolbar">
+          <div class="filter-group" role="group" aria-label="Filter results">
+            <button class="filter-btn active" type="button" data-filter="ALL" aria-pressed="true">All</button>
+            <button class="filter-btn" type="button" data-filter="FOUND" aria-pressed="false">Found</button>
+            <button class="filter-btn" type="button" data-filter="NOT_FOUND" aria-pressed="false">Not Found</button>
+            <button class="filter-btn" type="button" data-filter="CHECK_MANUALLY" aria-pressed="false">Check Manually</button>
+          </div>
+          <div class="action-group">
+            <button id="copyBtn" class="action-btn" type="button" disabled>Copy found links</button>
+            <button id="exportBtn" class="action-btn action-btn-primary" type="button" disabled>Export results</button>
+          </div>
+        </div>
+        <p id="actionMessage" class="action-message" role="status" aria-live="polite"></p>
+        <div id="resultsGrid" class="results-grid" aria-live="polite"></div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-content">
+        For your own accounts or accounts you are authorized to check. GitHub is checked through its public API; other links require manual verification.
+      </div>
+    </footer>
+  </body>
+</html>
