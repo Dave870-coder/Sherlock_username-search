@@ -1,50 +1,77 @@
 # SherlockFree
 
-**Site URL after deployment:** https://dave870-coder.github.io/Sherlock_Free/
-
-SherlockFree is a free, static profile-link finder for accounts you own or are authorized to check. It creates links across 64 popular sites and checks GitHub through its public API. It has no backend and can be hosted on GitHub Pages.
+SherlockFree is a static, browser-only username profile checker for GitHub Pages. Searches make live public HTTP requests from the user's browser; it has no server, accounts, API keys, paid services, proxies, demo search mode, or hidden substitute results.
 
 ## Run locally
 
-Serve the project over HTTP so the browser can load `sites.json` with `fetch`:
+Serve this folder over HTTP so the browser can load `sites.json`:
 
-```bash
+```sh
 python3 -m http.server 8000
 ```
 
-Then visit [http://localhost:8000](http://localhost:8000).
+Open [http://localhost:8000](http://localhost:8000). Opening `index.html` directly with `file://` is not supported because browsers commonly block loading the registry that way.
 
-Opening `index.html` directly may not work because browsers commonly block JSON fetches from `file://` pages.
+Run the mock-based engine and registry suite with `npm test`. It uses Node's built-in test runner and needs no installed packages.
 
-## Deploy to GitHub Pages
+## GitHub Pages deployment
 
-The included GitHub Actions workflow deploys the static site to GitHub Pages whenever changes are pushed to `main`.
+The workflow in `.github/workflows/pages.yml` publishes the static site to GitHub Pages when changes are pushed to `main`.
 
-1. Push the project files, including `.github/workflows/pages.yml`, to the `main` branch of `Dave870-coder/Sherlock_Free`.
-2. In the repository, open **Actions** and confirm the **Deploy static site to GitHub Pages** workflow succeeds.
-3. If prompted, enable GitHub Pages with **Settings → Pages → Build and deployment → Source: GitHub Actions**.
-4. Open https://dave870-coder.github.io/Sherlock_Free/.
+1. Push the files to the repository's `main` branch.
+2. In **Settings → Pages**, select **GitHub Actions** as the source if Pages is not enabled yet.
+3. Confirm the deployment workflow completes and open the Pages URL shown in the repository settings.
 
-The app uses relative paths for its assets and site list, so it works from the repository's Pages subpath. GitHub API checks run in each visitor's browser and are subject to GitHub's unauthenticated rate limits.
+All asset and registry paths are relative, so deployment works from a repository subpath.
 
-## Features
+## Website registry and verification report
 
-- Ask users to confirm they own or are authorized to check the username.
-- Choose which platforms to include, filter the platform list, or select/clear all.
-- Search public profile URLs on 64 popular platforms.
-- Provide user-triggered, domain-filtered web-search links for each selected platform.
-- Show profile links immediately while the GitHub lookup runs.
-- Automatically check GitHub usernames with GitHub's public API.
-- List verified matches separately from unchecked profile links.
-- Treat timeouts, rate limits, malformed responses, and network failures as unverified—not as "not found."
-- Mark other platform results for manual verification rather than guessing availability.
-- Record manually verified Found/Not Found results so the status filters and summary include selected platforms.
-- Track recent searches in browser local storage.
-- Filter results, copy found links, or export found and manual-check links as a text file.
-- Responsive dark interface with live progress.
+`sites.json` contains exactly 64 definitions across social media, developer platforms, professional networks, gaming, forums, creative portfolios, video and music, and general communities. Each entry declares its profile URL, direct detection URL, method, response indicators, CORS status, verification capability and limitations, timeout, and tested/verification dates.
 
-## Disclaimer
+**Validation evidence recorded on 2026-11-27:**
 
-Only checks public profile URLs by username. No private data, no face recognition, no scraping. The ownership checkbox is a user confirmation; the static app cannot independently verify account ownership. Manual Found/Not Found choices are user-reported and are not independently validated.
+| Measure | Result |
+| --- | ---: |
+| Configured websites | 64 |
+| Official API adapters with identity signatures | 9 |
+| Direct profile probes without verified signatures | 55 |
+| Browser-readable positive and negative API samples | 8 of 8 originally verified adapters; Bluesky verified separately |
+| Local live search smoke run (`torvalds`) | 64 attempted: 3 found, 5 not found, 56 blocked, 0 errors (before Bluesky) |
+| Automated engine tests | 32 passing |
+| 64-site mocked engine execution | 64 attempted, bounded concurrency verified |
+| GitHub Pages deployment tested | No |
 
-Profile URLs and availability can change. Except for GitHub's public API check, results are links to check manually and are not proof that an account exists. Search web links open Google with a domain filter; search results may be incomplete and do not confirm account ownership or existence. Use this tool responsibly and follow each platform's terms.
+The browser-readable adapters use the official public APIs for GitHub, GitLab, Codeberg, DEV Community, Hacker News, Lichess, Wikipedia, and Speedrun.com. Positive and negative response signatures and browser reads were checked on 2026-11-27. The positive samples included known public accounts such as `torvalds` (GitHub), `forgejo` (Codeberg), `ben` (DEV), `pg` (Hacker News), `DrNykterstein` (Lichess), `Jimbo Wales` (Wikipedia), and `KAMIYA` (Speedrun.com). Browser CORS support was tested from the local browser, not every possible user origin or a deployed GitHub Pages site; `corsCompatibility: "yes"` describes that test, not a guarantee of future access.
+
+Since that 2026-11-27 validation, Bluesky was added using its official public AppView `getProfile` API. A live public-profile lookup, its exact missing-profile error response, and the CORS allow-origin response for the intended GitHub Pages origin were checked on 2026-11-28. This is not a deployed-browser end-to-end test. The current registry has 9 verified API adapters and 55 profile probes without verified identity signatures; 32 automated tests pass, including the updated 64-site mock run. GitHub and Hacker News now classify usernames outside their account-ID syntax as `NOT_FOUND` without making an invalid API request.
+
+The other 55 sites remain in the registry and their configured public profile URLs are attempted, but no verified identity adapter is available for them. Readable profile responses, generic 404 responses, and redirects are reported as `BLOCKED`, not inferred as `FOUND` or `NOT FOUND`. Browser/network fetch failures are also `BLOCKED` because CORS and network failures cannot reliably be distinguished. Server failures, timeouts, malformed supported-API responses, and unexpected technical failures are `ERROR`.
+
+Instagram is included in the 64-site registry and has a direct profile URL for manual opening, but it remains a profile probe rather than an identity-verified adapter. Its public profile-page response cannot safely prove account ownership or exact identity in the browser. The Instagram Platform API requires a supported app/account integration and is not configured as a username-search API for the public static site.
+
+The static engine processes every entry in the 64-site registry once per search, with a six-request concurrency limit. Invalid definitions become visible `ERROR` results without a network request; valid definitions are attempted, and one site's failure does not stop the rest. The live dashboard counts attempted, checking, pending, found, not found, blocked, and errored sites. Progress is based on finalized result records, while attempted counts sites with at least one fetch, not raw retries. The supported site states are `PENDING`, `CHECKING`, `FOUND`, `NOT_FOUND`, `BLOCKED`, and `ERROR`; session states are `IDLE`, `VALIDATING`, `INITIALIZING`, `SEARCHING`, `COMPLETED`, `CANCELLED`, and `FAILED`.
+
+The dashboard's blocked, error, found, and not-found totals are calculated from the current real search session. They are not precomputed because results depend on browser CORS policy, site availability, and rate limits. Automated tests use controlled mock responses and validate classifications; they do not claim universal live reachability. GitHub Pages deployment and a production-origin end-to-end search have not been tested.
+
+`BLOCKED` results remain visible in the dashboard and site cards, with a link to the configured official profile page for manual viewing. Opening that link does not change the result or verify the account. Only validated `FOUND` results are reported as confirmed matches.
+
+When one search confirms profiles on multiple websites, the results page shows a profile chooser with each site's exact verified username and a direct profile link. Saved searches label these profiles as historical and do not claim they were rechecked.
+
+## Search behavior and privacy
+
+- Checks are launched with six concurrent requests and a seven-second timeout. Transient server errors and timeouts may be retried once with backoff; rate limits and permission denials are not retried.
+- Search sessions have their own results and `AbortController`. Canceling stops queued checks and aborts active ones. Each site is scheduled once per session, apart from bounded retries.
+- The result list and dashboard update on the next browser paint frame as real responses arrive. Active checks sort near the top, and activity indicators appear only while the search engine is actually checking sites.
+- The site directory displays all configured entries and can be filtered by website name, category, or result status. These filters reset when a new username search starts so they do not hide the new results.
+- Completed and cancelled searches are saved in IndexedDB on this device, up to the eight most recent runs. The history panel shows the original search time and clearly marks opened results as historical, not live. Clear history also removes history keys left by older builds.
+- Filter preferences (website, category, and status filters) are stored in localStorage; search usernames and result data are not stored there.
+- CSV and JSON exports include actual result statuses, evidence, methods, timestamps, and response times. Copy found links only copies profile URLs from `FOUND` results.
+- Open tabs synchronize saved-history changes with `BroadcastChannel`. No Web Worker is used because the checks are network I/O-bound rather than CPU-bound; each request is directly cancellable.
+- Only verified signatures can produce `FOUND` or `NOT FOUND`; blocked and unverified outcomes remain explicit.
+- Search results are stored locally only in the IndexedDB history described above. Old browser data from previous versions is not read or displayed.
+- The feedback form opens a prefilled Gmail compose draft addressed to `airfrostunlimitedsoftwareg@gmail.com`, with a default email-app link as fallback. The visitor reviews and sends it; GitHub Pages cannot send email directly, and SherlockFree does not store feedback.
+- The page favicon uses the SherlockFree “S” brand mark. Project credit is shown in the footer for Onuoha Ikechukwu David, Software Engineering Student at Babcock University.
+- Requests are made directly to the configured site over HTTPS. No CORS proxy or access-control workaround is used. Sites receive requests from the visitor's browser and may see the visitor's IP address and requested username.
+- Use only for usernames you own or are authorized to check, and follow each website's terms.
+
+GitHub Pages is a static host. Runtime checks are subject to the visitor's network, browser restrictions, and each website's policies. No deployment or browser end-to-end test has been represented as complete unless it is actually run.

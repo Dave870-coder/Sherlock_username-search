@@ -2,7 +2,7 @@ name: Deploy static site to GitHub Pages
 
 on:
   push:
-    branches: ["main"]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -21,16 +21,25 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
+      - name: Checkout
         uses: actions/checkout@v4
-      - name: Configure GitHub Pages
+      - name: Validate static site registry
+        run: |
+          node -e "const fs=require('node:fs');const s=JSON.parse(fs.readFileSync('sites.json','utf8'));if(s.length!==64)throw new Error('Expected exactly 64 sites');for(const x of s){if(!x.name||!x.category||!x.domain||!x.profileUrlTemplate||!x.detectionUrlTemplate||!x.detectionMethod||!Array.isArray(x.positiveResponseIndicators)||!Array.isArray(x.negativeResponseIndicators)||!x.corsCompatibility||!('lastVerificationDate'in x))throw new Error('Invalid entry: '+x.name)}"
+      - name: Test search engine
+        run: npm test
+      - name: Assemble static site
+        run: |
+          mkdir -p _site
+          cp index.html app.js search-engine.mjs history-store.mjs result-export.mjs style.css favicon.svg sites.json _site/
+          test -s _site/index.html
+          test -s _site/sites.json
+      - name: Configure Pages
         uses: actions/configure-pages@v5
-        with:
-          enablement: true
-      - name: Upload site files
+      - name: Upload site artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: .
+          path: _site
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

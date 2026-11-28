@@ -1,660 +1,921 @@
-"use strict";
+import {
+  createSearchSession,
+  normalizeUsername,
+  validateUsername,
+} from "./search-engine.mjs";
+import {
+  clearSearchHistory,
+  readSearchHistory,
+  saveSearchRecord,
+} from "./history-store.mjs";
+import {
+  getVerifiedProfileLinks,
+  serializeResultsCsv,
+  serializeResultsJson,
+} from "./result-export.mjs";
 
-const USERNAME_PATTERN = /^[a-z0-9_.-]{3,30}$/i;
-const HISTORY_KEY = "sherlockfree-history";
+const EXPECTED_SITE_COUNT = 64;
+const FEEDBACK_EMAIL = "airfrostunlimitedsoftwareg@gmail.com";
+const FILTER_PREFERENCES_KEY = "sherlockfree-filter-preferences";
+const historyChannel = typeof BroadcastChannel === "function"
+  ? new BroadcastChannel("sherlockfree-history")
+  : null;
 
 const elements = {
   form: document.getElementById("searchForm"),
   username: document.getElementById("usernameInput"),
-  ownershipConsent: document.getElementById("ownershipConsent"),
+  consent: document.getElementById("ownershipConsent"),
   searchButton: document.getElementById("searchBtn"),
-  platformControls: document.getElementById("platformControls"),
-  platformList: document.getElementById("platformList"),
-  selectedSiteCount: document.getElementById("selectedSiteCount"),
-  platformFilter: document.getElementById("platformFilter"),
-  selectAllSites: document.getElementById("selectAllSites"),
-  clearAllSites: document.getElementById("clearAllSites"),
+  cancelButton: document.getElementById("cancelBtn"),
+  sitesLoaded: document.getElementById("sitesLoaded"),
   searchError: document.getElementById("searchError"),
-  history: document.getElementById("historyContainer"),
-  resultsSection: document.getElementById("resultsSection"),
-  resultsHeading: document.getElementById("resultsHeading"),
-  resultsUsername: document.getElementById("resultsUsername"),
-  newSearchButton: document.getElementById("newSearchBtn"),
-  resultScope: document.getElementById("resultScope"),
-  resultsGrid: document.getElementById("resultsGrid"),
-  sitesListed: document.getElementById("sitesListed"),
+  searchState: document.getElementById("searchState"),
+  liveSearchStatus: document.getElementById("liveSearchStatus"),
+  dashboard: document.getElementById("dashboard"),
+  totalCount: document.getElementById("totalCount"),
+  checkedCount: document.getElementById("checkedCount"),
+  checkingCount: document.getElementById("checkingCount"),
   foundCount: document.getElementById("foundCount"),
   notFoundCount: document.getElementById("notFoundCount"),
-  manualCount: document.getElementById("manualCount"),
-  progressPanel: document.getElementById("progressPanel"),
+  blockedCount: document.getElementById("blockedCount"),
+  errorCount: document.getElementById("errorCount"),
+  pendingCount: document.getElementById("pendingCount"),
+  durationCount: document.getElementById("durationCount"),
   progressLabel: document.getElementById("progressLabel"),
   progressPercent: document.getElementById("progressPercent"),
-  progressTrack: document.getElementById("progressTrack"),
   progressBar: document.getElementById("progressBar"),
-  matchSummary: document.getElementById("matchSummary"),
-  copyButton: document.getElementById("copyBtn"),
-  exportButton: document.getElementById("exportBtn"),
-  actionMessage: document.getElementById("actionMessage"),
+  resultsUsername: document.getElementById("resultsUsername"),
+  resultsTitle: document.getElementById("results-title"),
+  resultMessage: document.getElementById("resultMessage"),
+  verifiedProfiles: document.getElementById("verifiedProfiles"),
+  verifiedProfilesTitle: document.getElementById("verifiedProfilesTitle"),
+  verifiedProfilesCount: document.getElementById("verifiedProfilesCount"),
+  verifiedProfilesNote: document.getElementById("verifiedProfilesNote"),
+  verifiedProfilesList: document.getElementById("verifiedProfilesList"),
+  resultsGrid: document.getElementById("resultsGrid"),
+  siteSearch: document.getElementById("siteSearchInput"),
+  categoryFilter: document.getElementById("categoryFilter"),
+  statusFilter: document.getElementById("statusFilter"),
+  preferencesStatus: document.getElementById("preferencesStatus"),
+  siteListSummary: document.getElementById("siteListSummary"),
+  copyFoundLinksButton: document.getElementById("copyFoundLinksBtn"),
+  exportCsvButton: document.getElementById("exportCsvBtn"),
+  exportJsonButton: document.getElementById("exportJsonBtn"),
+  resultsActionStatus: document.getElementById("resultsActionStatus"),
+  historyList: document.getElementById("historyList"),
+  historyStatus: document.getElementById("historyStatus"),
+  clearHistoryButton: document.getElementById("clearHistoryBtn"),
+  feedbackForm: document.getElementById("feedbackForm"),
+  feedbackName: document.getElementById("feedbackName"),
+  feedbackEmail: document.getElementById("feedbackEmail"),
+  feedbackTopic: document.getElementById("feedbackTopic"),
+  feedbackMessage: document.getElementById("feedbackMessage"),
+  feedbackStatus: document.getElementById("feedbackStatus"),
+  feedbackEmailLink: document.getElementById("feedbackEmailLink"),
+  feedbackMailtoLink: document.getElementById("feedbackMailtoLink"),
 };
 
 let sites = [];
-let currentResults = [];
-let activeFilter = "ALL";
-let currentUsername = "";
+let activeSession = null;
+let displayedSession = null;
+let historyRecords = [];
+let historySavePending = false;
+let submitSequence = 0;
+let durationTimer = null;
+let scheduledRenderFrame = null;
+let scheduledRenderSession = null;
 
-function getHistory() {
+function cancelScheduledRender() {
+  if (scheduledRenderFrame !== null) cancelAnimationFrame(scheduledRenderFrame);
+  scheduledRenderFrame = null;
+  scheduledRenderSession = null;
+}
+
+function scheduleSessionRender(session) {
+  scheduledRenderSession = session;
+  if (scheduledRenderFrame !== null) return;
+  scheduledRenderFrame = requestAnimationFrame(() => {
+    scheduledRenderFrame = null;
+    const queuedSession = scheduledRenderSession;
+    scheduledRenderSession = null;
+    if (!queuedSession || activeSession?.id !== queuedSession.id) return;
+    renderDashboard(queuedSession);
+    renderResults(queuedSession.results);
+  });
+}
+
+function isValidRegistry(value) {
+  if (!Array.isArray(value) || value.length !== EXPECTED_SITE_COUNT) {
+    throw new Error(`The website registry must contain exactly ${EXPECTED_SITE_COUNT} entries.`);
+  }
+  const names = value.map((site) => typeof site?.name === "string" ? site.name.toLowerCase() : "");
+  if (names.some((name) => typeof name !== "string" || !name) || new Set(names).size !== EXPECTED_SITE_COUNT) {
+    throw new Error("The website registry contains a missing or duplicate name.");
+  }
+  return value;
+}
+
+function setUiState(state) {
+  elements.searchState.textContent = state;
+  elements.searchState.dataset.state = state.toLowerCase();
+  elements.dashboard.setAttribute(
+    "aria-busy",
+    String(["VALIDATING", "INITIALIZING", "SEARCHING"].includes(state)),
+  );
+}
+
+function createPendingResults() {
+  return new Map(sites.map((site) => [site.name, {
+    site,
+    username: "",
+    status: "PENDING",
+    profileUrl: "",
+    detectionMethod: site.detectionMethod,
+    evidence: "",
+    detail: "",
+  }]));
+}
+
+function configureCategoryFilter() {
+  const options = [new Option("All categories", "ALL")];
+  for (const category of [...new Set(sites.map((site) => site.category))].sort()) {
+    options.push(new Option(category, category));
+  }
+  elements.categoryFilter.replaceChildren(...options);
+}
+
+function loadFilterPreferences() {
   try {
-    const stored = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
-    return Array.isArray(stored) ? stored.filter((name) => typeof name === "string").slice(0, 5) : [];
+    const saved = window.localStorage.getItem(FILTER_PREFERENCES_KEY);
+    if (!saved) return;
+    const preferences = JSON.parse(saved);
+    if (typeof preferences.siteSearch === "string") {
+      elements.siteSearch.value = preferences.siteSearch.slice(0, 100);
+    }
+    if (
+      typeof preferences.category === "string" &&
+      [...elements.categoryFilter.options].some((option) => option.value === preferences.category)
+    ) {
+      elements.categoryFilter.value = preferences.category;
+    }
+    if (
+      typeof preferences.status === "string" &&
+      [...elements.statusFilter.options].some((option) => option.value === preferences.status)
+      && preferences.status !== "ALL"
+    ) {
+      elements.statusFilter.value = preferences.status;
+    }
   } catch (error) {
-    console.warn("Could not read recent searches from local storage.", error);
-    return [];
+    elements.preferencesStatus.textContent = `Saved filters could not be loaded: ${error instanceof Error ? error.message : "local storage is unavailable."}`;
   }
 }
 
-function saveHistory(username) {
-  const history = [username, ...getHistory().filter((item) => item.toLowerCase() !== username.toLowerCase())].slice(0, 5);
+function saveFilterPreferences() {
   try {
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+    window.localStorage.setItem(FILTER_PREFERENCES_KEY, JSON.stringify({
+      siteSearch: elements.siteSearch.value.slice(0, 100),
+      category: elements.categoryFilter.value,
+      status: elements.statusFilter.value,
+    }));
+    elements.preferencesStatus.textContent = "";
   } catch (error) {
-    console.warn("Could not save recent searches to local storage.", error);
-  }
-  renderHistory();
-}
-
-function renderHistory() {
-  elements.history.replaceChildren();
-  const history = getHistory();
-  if (history.length === 0) return;
-
-  const label = document.createElement("span");
-  label.className = "history-label";
-  label.textContent = "Recent:";
-  elements.history.append(label);
-
-  for (const username of history) {
-    const chip = document.createElement("button");
-    chip.className = "history-chip";
-    chip.type = "button";
-    chip.textContent = `@${username}`;
-    chip.addEventListener("click", () => {
-      elements.username.value = username;
-      elements.form.requestSubmit();
-    });
-    elements.history.append(chip);
+    elements.preferencesStatus.textContent = `Saved filters could not be stored: ${error instanceof Error ? error.message : "local storage is unavailable."}`;
   }
 }
 
-function updateSelectedSiteCount() {
-  const checkboxes = elements.platformList.querySelectorAll('input[type="checkbox"]');
-  const selected = [...checkboxes].filter((checkbox) => checkbox.checked).length;
-  elements.selectedSiteCount.textContent = `${selected} of ${checkboxes.length} selected`;
+function getDisplayedSnapshot() {
+  if (!displayedSession) return null;
+  const snapshot = typeof displayedSession.getSnapshot === "function"
+    ? displayedSession.getSnapshot()
+    : {
+      ...displayedSession,
+      results: [...displayedSession.results.values()],
+    };
+  if (displayedSession.isHistorical) snapshot.isHistorical = true;
+  return snapshot;
 }
 
-function renderPlatformOptions() {
-  const fragment = document.createDocumentFragment();
-  for (const site of sites) {
-    const label = document.createElement("label");
-    label.className = "platform-option";
-    label.dataset.platformName = site.name.toLowerCase();
-
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.value = site.name;
-    checkbox.checked = true;
-    checkbox.addEventListener("change", updateSelectedSiteCount);
-
-    const name = document.createElement("span");
-    name.textContent = site.name;
-    label.append(checkbox, name);
-    fragment.append(label);
-  }
-
-  const empty = document.createElement("p");
-  empty.className = "platform-empty";
-  empty.textContent = "No platforms match this filter.";
-  empty.hidden = true;
-  fragment.append(empty);
-  elements.platformList.replaceChildren(fragment);
-  updateSelectedSiteCount();
+function updateResultActions() {
+  const snapshot = getDisplayedSnapshot();
+  const hasResults = Boolean(snapshot?.results?.length);
+  elements.copyFoundLinksButton.disabled = !hasResults || getVerifiedProfileLinks(snapshot).length === 0;
+  elements.exportCsvButton.disabled = !hasResults;
+  elements.exportJsonButton.disabled = !hasResults;
 }
 
-function filterPlatformOptions() {
-  const query = elements.platformFilter.value.trim().toLowerCase();
-  const options = elements.platformList.querySelectorAll(".platform-option");
-  let visibleCount = 0;
-  for (const option of options) {
-    option.hidden = !option.dataset.platformName.includes(query);
-    if (!option.hidden) visibleCount += 1;
-  }
-  elements.platformList.querySelector(".platform-empty").hidden = visibleCount > 0;
+function clearSearchResults() {
+  displayedSession = null;
+  elements.resultsUsername.textContent = "";
+  elements.resultMessage.textContent = "Results will appear here as checks finish.";
+  renderResults(createPendingResults());
 }
 
-function isValidSitesList(value) {
-  return Array.isArray(value) && value.length === 64 && value.every((site) =>
-    site &&
-    typeof site.name === "string" &&
-    typeof site.url === "string" &&
-    site.url.includes("{username}") &&
-    typeof site.icon === "string" &&
-    /^#[\da-f]{6}$/i.test(site.color)
-  ) && value.some((site) => site.name === "GitHub");
-}
+function renderDashboard(session) {
+  const results = [...session.results.values()];
+  const count = (status) => results.filter((result) => result.status === status).length;
+  const completed = ["FOUND", "NOT_FOUND", "BLOCKED", "ERROR"]
+    .reduce((sum, status) => sum + count(status), 0);
+  const attempted = results.filter((result) => result.attempts > 0).length;
+  const checking = count("CHECKING");
+  const pending = count("PENDING");
+  const remaining = Math.max(0, sites.length - completed);
+  const elapsedMs = session.startedAt
+    ? Math.max(0, (session.finishedAt || Date.now()) - session.startedAt)
+    : 0;
 
-async function loadSites() {
-  try {
-    const response = await fetch("./sites.json", { cache: "no-cache" });
-    if (!response.ok) {
-      throw new Error(`Could not load sites.json (${response.status} ${response.statusText}).`);
-    }
-
-    const data = await response.json();
-    if (!isValidSitesList(data)) {
-      throw new Error("sites.json must contain 64 valid site entries.");
-    }
-
-    sites = data;
-    renderPlatformOptions();
-    elements.platformControls.disabled = false;
-    elements.searchButton.disabled = false;
-    elements.searchButton.querySelector("span:last-child").textContent = "Search profiles";
-  } catch (error) {
-    console.error("Failed to load the site list.", error);
-    elements.searchButton.disabled = true;
-    elements.searchError.textContent = "The site list could not be loaded. Run this project from a local web server and reload.";
-  }
-}
-
-function createProfileUrl(site, username) {
-  return site.url.replaceAll("{username}", encodeURIComponent(username));
-}
-
-function createSiteSearchUrl(result) {
-  const domain = new URL(result.url).hostname.replace(/^www\./, "");
-  const query = `site:${domain} "${result.username}"`;
-  return `https://www.google.com/search?q=${encodeURIComponent(query)}`;
-}
-
-async function checkSite(site, username) {
-  const url = createProfileUrl(site, username);
-  if (site.name !== "GitHub") {
-    return { ...site, username, url, status: "CHECK_MANUALLY", note: "Open profile to verify" };
-  }
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 5000);
-  try {
-    const response = await fetch(`https://api.github.com/users/${encodeURIComponent(username)}`, {
-      headers: { Accept: "application/vnd.github+json" },
-      signal: controller.signal,
-    });
-    if (response.status === 200) {
-      let profile;
-      try {
-        profile = await response.json();
-      } catch (error) {
-        console.error("GitHub returned an unreadable profile response.", error);
-        return { ...site, username, url, status: "CHECK_MANUALLY", note: "GitHub response could not be verified; open profile" };
-      }
-
-      if (!profile || typeof profile.login !== "string") {
-        return { ...site, username, url, status: "CHECK_MANUALLY", note: "GitHub response was incomplete; open profile" };
-      }
-      if (profile.login.toLowerCase() !== username.toLowerCase()) {
-        return { ...site, username, url, status: "CHECK_MANUALLY", note: "GitHub returned a different username; verify profile" };
-      }
-      return { ...site, username, url, status: "FOUND", note: "GitHub public API" };
-    }
-    if (response.status === 404) return { ...site, username, url, status: "NOT_FOUND", note: "GitHub public API" };
-    if (response.status === 403 || response.status === 429) {
-      const rateLimited = response.status === 429 || response.headers.get("x-ratelimit-remaining") === "0";
-      const note = rateLimited
-        ? "GitHub rate limit reached; try again later"
-        : "GitHub denied the lookup; open profile to verify";
-      return { ...site, username, url, status: "CHECK_MANUALLY", note };
-    }
-    return { ...site, username, url, status: "CHECK_MANUALLY", note: `GitHub returned HTTP ${response.status}; open profile to verify` };
-  } catch (error) {
-    if (error.name === "AbortError") {
-      return { ...site, username, url, status: "CHECK_MANUALLY", note: "GitHub check timed out; open profile to verify" };
-    }
-    console.warn(`Could not check the GitHub profile for ${username}.`, error);
-    return { ...site, username, url, status: "CHECK_MANUALLY", note: "GitHub network error; open profile to verify" };
-  } finally {
-    clearTimeout(timeoutId);
-  }
+  elements.checkedCount.textContent = String(attempted);
+  elements.checkingCount.textContent = String(checking);
+  elements.foundCount.textContent = String(count("FOUND"));
+  elements.notFoundCount.textContent = String(count("NOT_FOUND"));
+  elements.blockedCount.textContent = String(count("BLOCKED"));
+  elements.errorCount.textContent = String(count("ERROR"));
+  elements.pendingCount.textContent = String(pending);
+  elements.durationCount.textContent = `${(elapsedMs / 1000).toFixed(1)}s`;
+  elements.progressBar.max = sites.length;
+  elements.progressBar.value = completed;
+  elements.progressBar.setAttribute(
+    "aria-valuetext",
+    `${completed} of ${sites.length} checks processed; ${checking} checking; ${pending} pending.`,
+  );
+  elements.progressPercent.textContent = `${sites.length ? Math.round((completed / sites.length) * 100) : 0}%`;
+  elements.progressLabel.textContent = `${completed} of ${sites.length} processed · ${checking} checking · ${pending} pending · ${remaining} remaining`;
 }
 
 function statusLabel(status) {
-  if (status === "FOUND") return "FOUND";
-  if (status === "NOT_FOUND") return "NOT FOUND";
-  if (status === "CHECKING") return "CHECKING";
-  return "CHECK MANUALLY";
+  return status === "NOT_FOUND" ? "NOT FOUND" : status;
 }
 
 function statusClass(status) {
-  if (status === "FOUND") return "status-found";
-  if (status === "NOT_FOUND") return "status-not-found";
-  if (status === "CHECKING") return "status-checking";
-  return "status-manual";
+  return status.toLowerCase().replaceAll("_", "-");
 }
 
-function renderCard(result) {
+function getSafeProfileUrl(result) {
+  try {
+    const url = new URL(result.profileUrl);
+    const domain = result.site.domain?.toLowerCase();
+    if (
+      url.protocol === "https:" &&
+      domain &&
+      (url.hostname.toLowerCase() === domain || url.hostname.toLowerCase().endsWith(`.${domain}`)) &&
+      !url.username &&
+      !url.password
+    ) {
+      return url.href;
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+function renderResults(results) {
+  const selectedStatus = elements.statusFilter.value;
+  const selectedCategory = elements.categoryFilter.value;
+  const searchTerm = elements.siteSearch.value.trim().toLowerCase();
+  const fragment = document.createDocumentFragment();
+  const rank = { FOUND: 0, CHECKING: 1, NOT_FOUND: 2, BLOCKED: 3, ERROR: 4, PENDING: 5 };
+  const orderedResults = [...results.values()].sort((left, right) =>
+    rank[left.status] - rank[right.status] || left.site.name.localeCompare(right.site.name)
+  );
+  let visibleCount = 0;
+  for (const result of orderedResults) {
+    if (selectedStatus !== "ALL" && result.status !== selectedStatus) continue;
+    if (selectedCategory !== "ALL" && result.site.category !== selectedCategory) continue;
+    const searchableText = `${result.site.name} ${result.site.category || ""}`.toLowerCase();
+    if (searchTerm && !searchableText.includes(searchTerm)) continue;
+    fragment.append(createResultCard(result));
+    visibleCount += 1;
+  }
+  if (visibleCount === 0) {
+    const empty = document.createElement("p");
+    empty.className = "empty-result-list";
+    empty.textContent = selectedStatus === "FOUND"
+      ? "No verified profiles found yet."
+      : "No websites match these filters.";
+    fragment.append(empty);
+  }
+  elements.siteListSummary.textContent = `Showing ${visibleCount} of ${results.size} websites`;
+  elements.resultsGrid.replaceChildren(fragment);
+  renderVerifiedProfiles(results);
+  elements.resultsGrid.setAttribute(
+    "aria-busy",
+    String(activeSession?.state === "SEARCHING" || activeSession?.state === "INITIALIZING"),
+  );
+  updateResultActions();
+}
+
+function renderVerifiedProfiles(results) {
+  const matches = [...results.values()]
+    .filter((result) =>
+      result.status === "FOUND" &&
+      typeof result.verifiedUsername === "string" &&
+      result.verifiedUsername.trim() &&
+      getSafeProfileUrl(result)
+    )
+    .sort((left, right) => left.site.name.localeCompare(right.site.name));
+  const isHistorical = Boolean(displayedSession?.isHistorical);
+
+  elements.verifiedProfiles.hidden = matches.length === 0;
+  if (matches.length === 0) {
+    elements.verifiedProfilesList.replaceChildren();
+    return;
+  }
+
+  elements.verifiedProfilesTitle.textContent = isHistorical
+    ? "Profiles from saved search"
+    : "Choose a profile";
+  elements.verifiedProfilesCount.textContent = `${matches.length} ${matches.length === 1 ? "site" : "sites"} found`;
+  elements.verifiedProfilesNote.textContent = isHistorical
+    ? "These saved matches are historical and have not been rechecked."
+    : "Choose a profile to visit. Each handle is confirmed by that site's identity check.";
+
+  const links = matches.map((result) => {
+    const link = document.createElement("a");
+    link.className = "verified-profile-link";
+    link.href = getSafeProfileUrl(result);
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.setAttribute(
+      "aria-label",
+      `Open ${isHistorical ? "saved " : ""}${result.site.name} profile for @${result.verifiedUsername}`,
+    );
+
+    const siteName = document.createElement("span");
+    siteName.className = "verified-profile-site";
+    siteName.textContent = result.site.name;
+    const username = document.createElement("span");
+    username.className = "verified-profile-username";
+    username.textContent = `@${result.verifiedUsername}`;
+    const action = document.createElement("span");
+    action.className = "verified-profile-action";
+    action.textContent = "Visit profile ↗";
+    link.append(siteName, username, action);
+    return link;
+  });
+  elements.verifiedProfilesList.replaceChildren(...links);
+}
+
+function refreshVisibleResults() {
+  saveFilterPreferences();
+  const session = displayedSession || activeSession;
+  renderResults(session?.results || createPendingResults());
+}
+
+function createResultCard(result) {
   const card = document.createElement("article");
-  card.className = "site-card";
-  card.dataset.status = result.status;
+  card.className = "result-card";
+  card.dataset.status = statusClass(result.status);
 
   const top = document.createElement("div");
-  top.className = "site-card-top";
-
-  const identity = document.createElement("div");
-  identity.className = "site-identity";
-
+  top.className = "card-top";
+  const siteHeading = document.createElement("div");
+  siteHeading.className = "card-site";
   const icon = document.createElement("span");
   icon.className = "site-icon";
-  icon.style.backgroundColor = result.color;
-  icon.textContent = result.icon;
   icon.setAttribute("aria-hidden", "true");
-
-  const info = document.createElement("div");
-  info.className = "site-info";
+  icon.textContent = result.site.name.trim().split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase();
   const name = document.createElement("h3");
-  name.className = "site-name";
-  name.textContent = result.name;
-  const url = document.createElement("a");
-  url.className = "site-url";
-  url.href = result.url;
-  url.target = "_blank";
-  url.rel = "noopener noreferrer";
-  url.textContent = result.url.replace(/^https?:\/\//, "");
-  url.title = result.url;
-  info.append(name, url);
-  identity.append(icon, info);
+  name.textContent = result.site.name;
+  const status = document.createElement("span");
+  status.className = `status status-${statusClass(result.status)}`;
+  status.textContent = statusLabel(result.status);
+  siteHeading.append(icon, name);
+  top.append(siteHeading, status);
 
-  const badge = document.createElement("span");
-  badge.className = `status-badge ${statusClass(result.status)}`;
-  badge.textContent = statusLabel(result.status);
-  top.append(identity, badge);
+  const category = document.createElement("p");
+  category.className = "result-category";
+  category.textContent = result.site.category || "Configuration unavailable";
+  card.append(top, category);
 
-  const bottom = document.createElement("div");
-  bottom.className = "site-card-bottom";
-  const note = document.createElement("span");
-  note.className = "site-note";
-  note.textContent = result.verificationSource === "manual" ? "Marked by you after checking" : result.note;
-  const visit = document.createElement("a");
-  visit.className = "visit-link";
-  visit.href = result.url;
-  visit.target = "_blank";
-  visit.rel = "noopener noreferrer";
-  visit.textContent = "Visit ↗";
-  const siteSearch = document.createElement("a");
-  siteSearch.className = "search-link";
-  siteSearch.href = createSiteSearchUrl(result);
-  siteSearch.target = "_blank";
-  siteSearch.rel = "noopener noreferrer";
-  siteSearch.textContent = "Search web ↗";
-  siteSearch.title = `Search the web for @${result.username} on ${new URL(result.url).hostname}`;
-  const actions = document.createElement("div");
-  actions.className = "site-actions";
-  actions.append(visit, siteSearch);
-  bottom.append(note, actions);
+  if (result.username) {
+    const handle = document.createElement("p");
+    handle.className = "result-handle";
+    handle.textContent = `@${result.username}`;
+    card.append(handle);
+  }
+  if (result.status === "FOUND" && result.verifiedUsername) {
+    const verifiedUsername = document.createElement("p");
+    verifiedUsername.className = "verified-username";
+    verifiedUsername.textContent = `Verified username: @${result.verifiedUsername}`;
+    card.append(verifiedUsername);
+  }
 
-  card.append(top, bottom);
-  if (result.status === "CHECK_MANUALLY" || result.verificationSource === "manual") {
-    const verification = document.createElement("div");
-    verification.className = "manual-verification";
-    const label = document.createElement("span");
-    label.className = "manual-verification-label";
-    label.textContent = "Your result:";
+  const method = document.createElement("p");
+  method.className = "result-method";
+  const detectionMethod = typeof result.detectionMethod === "string" ? result.detectionMethod : "unavailable";
+  method.textContent = `Method: ${detectionMethod.replaceAll("_", " ")}`;
+  card.append(method);
 
-    const markFound = document.createElement("button");
-    markFound.className = "manual-choice";
-    markFound.type = "button";
-    markFound.textContent = "Found";
-    markFound.setAttribute("aria-pressed", String(result.verificationSource === "manual" && result.status === "FOUND"));
-    markFound.addEventListener("click", () => setManualResult(result.name, "FOUND"));
+  if (Number.isFinite(result.startedAt) && Number.isFinite(result.finishedAt)) {
+    const responseTime = document.createElement("p");
+    responseTime.className = "result-response-time";
+    const elapsed = Math.max(0, result.finishedAt - result.startedAt);
+    responseTime.textContent = `Response time: ${elapsed < 1000 ? `${elapsed} ms` : `${(elapsed / 1000).toFixed(2)} s`}`;
+    card.append(responseTime);
+  }
 
-    const markNotFound = document.createElement("button");
-    markNotFound.className = "manual-choice";
-    markNotFound.type = "button";
-    markNotFound.textContent = "Not found";
-    markNotFound.setAttribute("aria-pressed", String(result.verificationSource === "manual" && result.status === "NOT_FOUND"));
-    markNotFound.addEventListener("click", () => setManualResult(result.name, "NOT_FOUND"));
-
-    verification.append(label, markFound, markNotFound);
-    if (result.verificationSource === "manual") {
-      const reset = document.createElement("button");
-      reset.className = "manual-reset";
-      reset.type = "button";
-      reset.textContent = "Reset";
-      reset.setAttribute("aria-label", `Reset ${result.name} to manual verification`);
-      reset.addEventListener("click", () => setManualResult(result.name, "CHECK_MANUALLY"));
-      verification.append(reset);
+  if (result.evidence) {
+    const evidence = document.createElement("p");
+    evidence.className = "result-evidence";
+    evidence.textContent = `Evidence: ${result.evidence}`;
+    card.append(evidence);
+  }
+  if (result.detail) {
+    const detail = document.createElement("p");
+    detail.className = "result-detail";
+    detail.textContent = result.detail;
+    card.append(detail);
+  }
+  const isVerifiedProfile = result.status === "FOUND";
+  const canOpenProfile = isVerifiedProfile || result.status === "BLOCKED";
+  const profileUrl = canOpenProfile ? getSafeProfileUrl(result) : "";
+  if (profileUrl) {
+    const link = document.createElement("a");
+    link.className = isVerifiedProfile ? "profile-link confirmed-link" : "profile-link";
+    link.href = profileUrl;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = isVerifiedProfile ? "Visit profile ↗" : "Open site to check ↗";
+    if (!isVerifiedProfile) {
+      link.setAttribute(
+        "aria-label",
+        `Open ${result.site.name} profile page for @${result.username}; this does not verify the account.`,
+      );
     }
-    card.append(verification);
+    card.append(link);
   }
   return card;
 }
 
-function visibleResults() {
-  return activeFilter === "ALL" ? currentResults : currentResults.filter((result) => result.status === activeFilter);
+function isSearchRunning() {
+  return Boolean(activeSession && ["VALIDATING", "INITIALIZING", "SEARCHING"].includes(activeSession.state));
 }
 
-function renderResults() {
-  renderMatchSummary();
-  elements.resultsGrid.replaceChildren();
-  const results = visibleResults();
-  if (results.length === 0 && currentResults.length > 0) {
+function updateLiveSearchStatus() {
+  if (!elements.liveSearchStatus) return;
+  const isOnline = typeof navigator.onLine !== "boolean" || navigator.onLine;
+  elements.liveSearchStatus.textContent = isOnline
+    ? "Live browser search"
+    : "Offline — reconnect to search";
+  elements.liveSearchStatus.classList.toggle("is-offline", !isOnline);
+}
+
+function renderHistory(records) {
+  const fragment = document.createDocumentFragment();
+  elements.clearHistoryButton.disabled = records.length === 0 || historySavePending;
+  for (const record of records) {
+    const item = document.createElement("article");
+    item.className = "history-card";
+    const heading = document.createElement("h3");
+    heading.textContent = `@${record.username}`;
+    const savedAt = document.createElement("p");
+    savedAt.className = "history-time";
+    savedAt.textContent = `Searched ${new Date(record.startedAt).toLocaleString()}`;
+    const countStatus = (status) => record.results.filter((result) => result.status === status).length;
+    const summary = document.createElement("p");
+    summary.className = "history-summary";
+    summary.textContent = `${record.results.length} sites · ${countStatus("FOUND")} found · ${countStatus("NOT_FOUND")} not found · ${countStatus("BLOCKED")} blocked · ${countStatus("ERROR")} errors · ${record.state.toLowerCase()}`;
+    const viewButton = document.createElement("button");
+    viewButton.type = "button";
+    viewButton.className = "history-view-button";
+    viewButton.textContent = "View saved results";
+    viewButton.disabled = isSearchRunning();
+    viewButton.addEventListener("click", () => showHistoricalResults(record.id));
+    item.append(heading, savedAt, summary, viewButton);
+    fragment.append(item);
+  }
+  if (records.length === 0) {
     const empty = document.createElement("p");
-    empty.className = "empty-results";
-    empty.textContent = "No profiles match this filter.";
-    elements.resultsGrid.append(empty);
+    empty.className = "empty-history";
+    empty.textContent = "No saved searches on this device.";
+    fragment.append(empty);
+  }
+  elements.historyList.replaceChildren(fragment);
+}
+
+function showHistoricalResults(searchId) {
+  if (isSearchRunning()) {
+    elements.historyStatus.textContent = "Wait for or cancel the live search before opening historical results.";
     return;
   }
-  for (const result of results) elements.resultsGrid.append(renderCard(result));
-}
-
-function renderMatchSummary() {
-  elements.matchSummary.replaceChildren();
-  const matches = currentResults.filter((result) => result.status === "FOUND");
-  const notFound = currentResults.filter((result) => result.status === "NOT_FOUND");
-
-  function appendResultGroup(results, status) {
-    if (results.length === 0) return;
-
-    const group = document.createElement("div");
-    group.className = "match-group";
-    const label = document.createElement("strong");
-    label.className = "match-summary-label";
-    const labelText = status === "FOUND" ? "Found" : "Not found";
-    label.textContent = `${labelText} on ${results.length} ${results.length === 1 ? "site" : "sites"}:`;
-    const list = document.createElement("ul");
-    list.className = "match-list";
-
-    for (const [index, result] of results.entries()) {
-      const item = document.createElement("li");
-      item.className = "match-item";
-      const number = document.createElement("span");
-      number.className = "match-number";
-      number.textContent = String(index + 1);
-      const link = document.createElement("a");
-      link.className = "match-link";
-      link.href = result.url;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      link.textContent = result.name;
-      link.title = result.verificationSource === "manual"
-        ? `Marked ${labelText.toLowerCase()} after manual verification`
-        : "Verified by the GitHub public API";
-      item.append(number, link);
-      list.append(item);
-    }
-
-    group.append(label, list);
-    elements.matchSummary.append(group);
-  }
-
-  appendResultGroup(matches, "FOUND");
-  appendResultGroup(notFound, "NOT_FOUND");
-  if (matches.length > 0 || notFound.length > 0) {
+  const record = historyRecords.find((search) => search.id === searchId);
+  if (!record) {
+    elements.historyStatus.textContent = "That saved search is no longer available.";
     return;
   }
-
-  const message = document.createElement("p");
-  message.className = "match-summary-message";
-  const githubResult = currentResults.find((result) => result.name === "GitHub");
-  if (!githubResult) {
-    message.textContent = "No automatic check was run. Use each card's Search web or Visit link, then mark the result manually.";
-  } else if (githubResult.status === "CHECKING") {
-    message.textContent = "Checking GitHub. Other platforms are not automatically verified.";
-  } else if (githubResult.status === "NOT_FOUND") {
-    message.textContent = "No public GitHub profile matched. Other platforms were not checked automatically.";
-  } else {
-    message.textContent = `No confirmed matches. ${githubResult.note}. Other platforms were not checked automatically.`;
-  }
-  elements.matchSummary.append(message);
-}
-
-function setManualResult(siteName, status) {
-  const result = currentResults.find((item) => item.name === siteName);
-  if (!result || (result.status !== "CHECK_MANUALLY" && result.verificationSource !== "manual")) return;
-
-  if (status === "CHECK_MANUALLY") {
-    result.status = "CHECK_MANUALLY";
-    result.note = "Open profile to verify";
-    delete result.verificationSource;
-  } else {
-    result.status = status;
-    result.note = "Marked by you after checking";
-    result.verificationSource = "manual";
-  }
-
-  updateStats();
-  renderResults();
-}
-
-function updateStats() {
-  const githubResult = currentResults.find((result) => result.name === "GitHub");
-  const isChecking = githubResult?.status === "CHECKING";
-  elements.sitesListed.textContent = String(currentResults.length);
-  elements.foundCount.textContent = String(currentResults.filter((result) => result.status === "FOUND").length);
-  elements.notFoundCount.textContent = String(currentResults.filter((result) => result.status === "NOT_FOUND").length);
-  elements.manualCount.textContent = String(currentResults.filter((result) => result.status === "CHECK_MANUALLY").length);
-  elements.progressPanel.hidden = !githubResult;
-  const percent = !githubResult ? 0 : isChecking ? 0 : 100;
-  elements.progressBar.style.width = `${percent}%`;
-  elements.progressPercent.textContent = githubResult ? `${percent}%` : "—";
-  elements.progressTrack.setAttribute("aria-valuemax", githubResult ? "1" : "0");
-  elements.progressTrack.setAttribute("aria-valuenow", isChecking ? "0" : githubResult ? "1" : "0");
-  elements.progressLabel.textContent = isChecking
-    ? `Checking GitHub for @${currentUsername}…`
-    : "GitHub automatic check finished";
-  updateFilterCounts();
-  elements.copyButton.disabled = !currentResults.some((result) => result.status === "FOUND");
-  elements.exportButton.disabled = currentResults.length === 0 || currentResults.some((result) => result.status === "CHECKING");
-}
-
-function updateFilterCounts() {
-  const counts = {
-    ALL: currentResults.length,
-    FOUND: currentResults.filter((result) => result.status === "FOUND").length,
-    NOT_FOUND: currentResults.filter((result) => result.status === "NOT_FOUND").length,
-    CHECK_MANUALLY: currentResults.filter((result) => result.status === "CHECK_MANUALLY").length,
+  const currentSites = new Map(sites.map((site) => [site.name, site]));
+  const results = new Map(record.results.map((savedResult) => {
+    const site = currentSites.get(savedResult.siteName) || {
+      name: savedResult.siteName,
+      category: savedResult.category,
+      domain: savedResult.domain,
+    };
+    return [savedResult.siteName, {
+      site,
+      username: savedResult.username,
+      verifiedUsername: savedResult.verifiedUsername,
+      status: savedResult.status,
+      profileUrl: savedResult.profileUrl,
+      detectionMethod: savedResult.detectionMethod,
+      evidence: savedResult.evidence,
+      detail: savedResult.detail,
+      attempts: savedResult.attempts,
+      startedAt: savedResult.startedAt,
+      finishedAt: savedResult.finishedAt,
+    }];
+  }));
+  displayedSession = {
+    id: record.id,
+    username: record.username,
+    state: record.state,
+    startedAt: record.startedAt,
+    finishedAt: record.finishedAt,
+    results,
+    isHistorical: true,
   };
-  const labels = {
-    ALL: "All",
-    FOUND: "Found",
-    NOT_FOUND: "Not Found",
-    CHECK_MANUALLY: "Check Manually",
-  };
-
-  document.querySelectorAll(".filter-btn").forEach((button) => {
-    const filter = button.dataset.filter;
-    button.textContent = `${labels[filter]} (${counts[filter]})`;
-  });
+  elements.resultsUsername.textContent = `for @${record.username} · historical`;
+  elements.resultMessage.textContent = `Historical results from ${new Date(record.startedAt).toLocaleString()}. These results are not live verifications.`;
+  elements.historyStatus.textContent = `Showing saved results for @${record.username}; no websites were contacted.`;
+  setUiState(record.state);
+  renderDashboard(displayedSession);
+  renderResults(results);
+  elements.resultsTitle?.scrollIntoView?.({ behavior: "smooth", block: "start" });
 }
 
-async function runSearch() {
-  const username = elements.username.value.trim();
-  elements.searchError.textContent = "";
-  elements.actionMessage.textContent = "";
-
-  if (!USERNAME_PATTERN.test(username)) {
-    elements.searchError.textContent = "Use 3–30 characters: letters, numbers, underscores, periods, or hyphens.";
-    elements.username.focus();
-    return;
-  }
-  if (!elements.ownershipConsent.checked || elements.ownershipConsent.dataset.username !== username) {
-    elements.searchError.textContent = "Confirm that you own or are authorized to check this username.";
-    elements.ownershipConsent.focus();
-    return;
-  }
-  if (sites.length === 0) {
-    elements.searchError.textContent = "The site list is unavailable. Please reload the page and try again.";
-    return;
-  }
-
-  const selectedNames = new Set(
-    [...elements.platformList.querySelectorAll('input[type="checkbox"]:checked')].map((checkbox) => checkbox.value)
-  );
-  const selectedSites = sites.filter((site) => selectedNames.has(site.name));
-  if (selectedSites.length === 0) {
-    elements.searchError.textContent = "Select at least one platform to search.";
-    return;
-  }
-  const githubIndex = selectedSites.findIndex((site) => site.name === "GitHub");
-
-  currentUsername = username;
-  elements.resultsUsername.textContent = `@${username}`;
-  elements.resultScope.textContent = githubIndex === -1
-    ? "No selected platform has an automatic check. Open a profile or use Search web, then mark your result."
-    : "GitHub is the only site checked automatically. Check other profiles with Visit or Search web, then mark your result.";
-  activeFilter = "ALL";
-  document.querySelectorAll(".filter-btn").forEach((button) => {
-    const selected = button.dataset.filter === activeFilter;
-    button.classList.toggle("active", selected);
-    button.setAttribute("aria-pressed", String(selected));
-  });
-  saveHistory(username);
-  elements.resultsSection.hidden = false;
-  elements.searchButton.disabled = true;
-  elements.searchButton.querySelector("span:last-child").textContent = "Searching…";
-  elements.platformControls.disabled = true;
-  elements.resultsSection.setAttribute("aria-busy", "true");
-  currentResults = [];
+async function refreshSearchHistory(statusMessage = "") {
   try {
-    currentResults = selectedSites.map((site, index) => {
-      const url = createProfileUrl(site, username);
-      if (index === githubIndex) {
-        return { ...site, username, url, status: "CHECKING", note: "Checking official API…" };
-      }
-      return { ...site, username, url, status: "CHECK_MANUALLY", note: "Open profile to verify" };
-    });
-    updateStats();
-    renderResults();
-    elements.resultsHeading.focus({ preventScroll: true });
-    elements.resultsHeading.scrollIntoView({
-      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
-      block: "start",
-    });
-    if (githubIndex !== -1) {
-      currentResults[githubIndex] = await checkSite(selectedSites[githubIndex], username);
-    }
-    updateStats();
-    renderResults();
+    historyRecords = await readSearchHistory();
+    renderHistory(historyRecords);
+    elements.historyStatus.textContent = statusMessage || (
+      historyRecords.length
+        ? `${historyRecords.length} recent searches saved on this device.`
+        : "Search history is empty."
+    );
+    return true;
   } catch (error) {
-    console.error("The username search did not complete.", error);
-    const pendingIndex = currentResults.findIndex((result) => result.status === "CHECKING");
-    if (pendingIndex !== -1) {
-      currentResults[pendingIndex] = {
-        ...currentResults[pendingIndex],
-        status: "CHECK_MANUALLY",
-        note: "Search failed unexpectedly; open profile to verify",
-      };
-    }
-    updateStats();
-    renderResults();
-    elements.actionMessage.textContent = "The automatic check failed; profile links are still available.";
-  } finally {
-    elements.resultsSection.setAttribute("aria-busy", "false");
-    elements.searchButton.disabled = false;
-    elements.platformControls.disabled = false;
-    elements.searchButton.querySelector("span:last-child").textContent = "Search profiles";
+    historyRecords = [];
+    renderHistory(historyRecords);
+    elements.clearHistoryButton.disabled = true;
+    elements.historyStatus.textContent = `Search history could not be loaded: ${error instanceof Error ? error.message : "IndexedDB is unavailable."}`;
+    return false;
   }
 }
 
-function downloadResults() {
-  const githubSelected = currentResults.some((result) => result.name === "GitHub");
-  const entries = currentResults.filter((result) =>
-    result.status === "FOUND" || result.status === "CHECK_MANUALLY"
+async function saveCompletedSearch(session) {
+  if (!["COMPLETED", "CANCELLED"].includes(session.state)) return;
+  historySavePending = true;
+  renderHistory(historyRecords);
+  elements.historyStatus.textContent = `Saving search for @${session.username} to this browser…`;
+  try {
+    const record = await saveSearchRecord(session.getSnapshot());
+    historyRecords = [
+      record,
+      ...historyRecords.filter((saved) => saved.id !== record.id),
+    ].sort((left, right) => right.startedAt - left.startedAt).slice(0, 8);
+    renderHistory(historyRecords);
+    elements.historyStatus.textContent = `Search for @${record.username} saved in this browser.`;
+    historyChannel?.postMessage({ type: "history-changed" });
+  } catch (error) {
+    elements.historyStatus.textContent = `Search finished, but history could not be saved: ${error instanceof Error ? error.message : "IndexedDB is unavailable."}`;
+  } finally {
+    historySavePending = false;
+    renderHistory(historyRecords);
+  }
+}
+
+async function clearSavedSearchHistory() {
+  elements.clearHistoryButton.disabled = true;
+  try {
+    await clearSearchHistory();
+    let legacyStorageMessage = "";
+    try {
+      window.localStorage.removeItem("sherlockfree-history");
+      window.localStorage.removeItem("sherlockfree-searches");
+    } catch (error) {
+      legacyStorageMessage = ` Older browser history could not be removed from local storage: ${error instanceof Error ? error.message : "storage is unavailable."}`;
+    }
+    historyRecords = [];
+    renderHistory(historyRecords);
+    if (displayedSession?.isHistorical) {
+      displayedSession = null;
+      elements.resultsUsername.textContent = "";
+      elements.resultMessage.textContent = "Saved history was cleared. Run a live search to view results.";
+      setUiState("IDLE");
+      resetDashboard();
+      renderResults(createPendingResults());
+    }
+    elements.historyStatus.textContent = `Search history cleared from this device.${legacyStorageMessage}`;
+    historyChannel?.postMessage({ type: "history-changed" });
+  } catch (error) {
+    elements.historyStatus.textContent = `Search history could not be cleared: ${error instanceof Error ? error.message : "IndexedDB is unavailable."}`;
+    renderHistory(historyRecords);
+  }
+}
+
+function resetDashboard() {
+  elements.checkedCount.textContent = "0";
+  elements.checkingCount.textContent = "0";
+  elements.foundCount.textContent = "0";
+  elements.notFoundCount.textContent = "0";
+  elements.blockedCount.textContent = "0";
+  elements.errorCount.textContent = "0";
+  elements.pendingCount.textContent = String(sites.length);
+  elements.durationCount.textContent = "0.0s";
+  elements.progressBar.max = sites.length || EXPECTED_SITE_COUNT;
+  elements.progressBar.value = 0;
+  elements.progressBar.setAttribute(
+    "aria-valuetext",
+    `0 of ${sites.length} checks processed; ${sites.length} pending.`,
   );
-  const content = [
-    `SherlockFree results for @${currentUsername}`,
-    githubSelected
-      ? "Only GitHub is checked automatically; manually verify other profile links."
-      : "No automatic checks were run; manually verify profile links.",
-    "",
-    ...entries.map((result) => `[${statusLabel(result.status)}] ${result.name}: ${result.url}`),
-    "",
-  ].join("\n");
-  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
-  const objectUrl = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = objectUrl;
-  link.download = `${currentUsername}_results.txt`;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(objectUrl);
+  elements.progressPercent.textContent = "0%";
+  elements.progressLabel.textContent = `0 of ${sites.length} processed · 0 checking · ${sites.length} pending · ${sites.length} remaining`;
+}
+
+function finishUiState(session, detail) {
+  setUiState(session.state);
+  elements.cancelButton.hidden = true;
+  elements.cancelButton.disabled = false;
+  elements.searchButton.disabled = sites.length !== EXPECTED_SITE_COUNT;
+  elements.searchButton.textContent = session.state === "COMPLETED" ? "Search again" : "Start search";
+  if (session.state === "COMPLETED") {
+    const verifiedCount = [...session.results.values()].filter((result) => result.status === "FOUND").length;
+    const matchLabel = verifiedCount === 1 ? "verified username" : "verified usernames";
+    elements.resultMessage.textContent = `Search complete: ${verifiedCount} ${matchLabel} confirmed. Only responses with validated identity signatures are FOUND or NOT FOUND.`;
+  } else if (session.state === "CANCELLED") {
+    elements.resultMessage.textContent = "Search cancelled. Completed results are preserved; unstarted sites remain pending.";
+  } else if (session.state === "FAILED") {
+    elements.searchError.textContent = session.error || detail || "The search could not be initialized.";
+    elements.searchError.hidden = false;
+    elements.resultMessage.textContent = "Search failed before all checks could be initialized.";
+  }
+}
+
+async function submitSearch(event) {
+  event.preventDefault();
+  cancelScheduledRender();
+  const sequence = ++submitSequence;
+  updateLiveSearchStatus();
+  if (typeof navigator.onLine === "boolean" && !navigator.onLine) {
+    elements.searchError.textContent = "You are offline. Reconnect to the internet before starting a live search.";
+    elements.searchError.hidden = false;
+    elements.resultMessage.textContent = "No live checks were started.";
+    setUiState("FAILED");
+    elements.searchButton.disabled = false;
+    elements.searchButton.textContent = "Start search";
+    return;
+  }
+  elements.searchError.hidden = true;
+  setUiState("VALIDATING");
+  elements.searchButton.disabled = true;
+  elements.searchButton.textContent = "Validating…";
+  elements.cancelButton.hidden = true;
+  elements.resultsUsername.textContent = "";
+  elements.resultMessage.textContent = "Preparing a new search…";
+  elements.siteSearch.value = "";
+  elements.categoryFilter.value = "ALL";
+  elements.statusFilter.value = "FOUND";
+  elements.resultsActionStatus.textContent = "";
+  saveFilterPreferences();
+  displayedSession = null;
+  resetDashboard();
+  clearSearchResults();
+  renderResults(createPendingResults());
+
+  const previousSession = activeSession;
+  activeSession = null;
+  clearInterval(durationTimer);
+  durationTimer = null;
+  if (previousSession && ["VALIDATING", "INITIALIZING", "SEARCHING"].includes(previousSession.state)) {
+    previousSession.cancel();
+    await previousSession.promise;
+  }
+  if (sequence !== submitSequence) return;
+
+  let username;
+  try {
+    username = validateUsername(elements.username.value);
+    if (!elements.consent.checked) {
+      throw new Error("Confirm that you own this username or are authorized to check it.");
+    }
+    if (sites.length !== EXPECTED_SITE_COUNT) {
+      throw new Error(`The ${EXPECTED_SITE_COUNT}-website registry is not ready.`);
+    }
+  } catch (error) {
+    elements.searchError.textContent = error instanceof Error ? error.message : "The username could not be validated.";
+    elements.searchError.hidden = false;
+    elements.searchButton.disabled = sites.length !== EXPECTED_SITE_COUNT;
+    elements.searchButton.textContent = "Start search";
+    setUiState("FAILED");
+    elements.resultMessage.textContent = "No checks were started.";
+    return;
+  }
+
+  elements.username.value = normalizeUsername(username);
+  elements.resultsUsername.textContent = `for @${username}`;
+  elements.resultMessage.textContent = `Initializing checks for @${username}.`;
+  let session;
+  let historySavePromise = null;
+  session = createSearchSession({
+    username,
+    sites,
+    concurrency: 6,
+    timeoutMs: 7000,
+    maxRetries: 1,
+    backoffMs: 300,
+    onState: (eventState) => {
+      if (activeSession?.id !== eventState.id) return;
+      setUiState(eventState.state);
+      renderDashboard(session);
+      if (eventState.state === "SEARCHING") {
+        renderHistory(historyRecords);
+        clearInterval(durationTimer);
+        durationTimer = setInterval(() => {
+          if (activeSession?.id === session.id) renderDashboard(session);
+        }, 200);
+        elements.searchButton.textContent = "Searching…";
+        elements.searchButton.disabled = true;
+        elements.cancelButton.hidden = false;
+      } else if (["COMPLETED", "CANCELLED", "FAILED"].includes(eventState.state)) {
+        renderHistory(historyRecords);
+        cancelScheduledRender();
+        clearInterval(durationTimer);
+        durationTimer = null;
+        finishUiState(session, eventState.detail);
+        if (["COMPLETED", "CANCELLED"].includes(eventState.state)) {
+          historySavePromise ??= saveCompletedSearch(session);
+        }
+      }
+    },
+    onResult: (result) => {
+      if (activeSession?.id !== session.id) return;
+      if (result.status === "FOUND" && result.verifiedUsername) {
+        const verifiedCount = [...session.results.values()].filter((entry) => entry.status === "FOUND").length;
+        const matchLabel = verifiedCount === 1 ? "match" : "matches";
+        elements.resultMessage.textContent = `Verified @${result.verifiedUsername} on ${result.site.name} · ${verifiedCount} ${matchLabel} confirmed so far. Checking continues…`;
+      }
+      scheduleSessionRender(session);
+    },
+  });
+  activeSession = session;
+  displayedSession = session;
+  elements.searchButton.disabled = true;
+  elements.searchButton.textContent = "Preparing…";
+  elements.cancelButton.hidden = false;
+  elements.cancelButton.disabled = false;
+  renderHistory(historyRecords);
+
+  try {
+    await session.start();
+    if (activeSession?.id === session.id) {
+      cancelScheduledRender();
+      renderDashboard(session);
+      renderResults(session.results);
+      finishUiState(session, session.detail);
+    }
+    await (historySavePromise || saveCompletedSearch(session));
+  } catch (error) {
+    if (activeSession?.id === session.id) {
+      session.fail(error);
+      finishUiState(session, session.error);
+    }
+  }
 }
 
 async function copyFoundLinks() {
-  const links = currentResults.filter((result) => result.status === "FOUND").map((result) => result.url);
+  const snapshot = getDisplayedSnapshot();
+  const links = snapshot ? getVerifiedProfileLinks(snapshot) : [];
+  if (links.length === 0) {
+    elements.resultsActionStatus.textContent = "There are no verified profile links to copy.";
+    return;
+  }
   try {
+    if (!navigator.clipboard?.writeText) throw new Error("Clipboard access is unavailable in this browser context.");
     await navigator.clipboard.writeText(links.join("\n"));
-    elements.actionMessage.textContent = `Copied ${links.length} found link${links.length === 1 ? "" : "s"}.`;
+    elements.resultsActionStatus.textContent = `Copied ${links.length} verified profile link${links.length === 1 ? "" : "s"}.`;
   } catch (error) {
-    console.error("Could not copy found links.", error);
-    elements.actionMessage.textContent = "Clipboard access failed. Try opening this page over HTTPS or localhost.";
+    elements.resultsActionStatus.textContent = `Verified links could not be copied: ${error instanceof Error ? error.message : "clipboard access was denied."}`;
   }
 }
 
-elements.form.addEventListener("submit", (event) => {
-  event.preventDefault();
-  if (!elements.searchButton.disabled) void runSearch();
-});
-
-elements.newSearchButton.addEventListener("click", () => {
-  elements.username.focus({ preventScroll: true });
-  elements.username.scrollIntoView({
-    behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
-    block: "center",
-  });
-});
-
-elements.username.addEventListener("input", () => {
-  if (elements.ownershipConsent.checked && elements.ownershipConsent.dataset.username !== elements.username.value.trim()) {
-    elements.ownershipConsent.checked = false;
-    delete elements.ownershipConsent.dataset.username;
+function downloadResults(format) {
+  const snapshot = getDisplayedSnapshot();
+  if (!snapshot) {
+    elements.resultsActionStatus.textContent = "Run a search or open saved results before exporting.";
+    return;
   }
-});
-
-elements.ownershipConsent.addEventListener("change", () => {
-  if (elements.ownershipConsent.checked) {
-    elements.ownershipConsent.dataset.username = elements.username.value.trim();
-  } else {
-    delete elements.ownershipConsent.dataset.username;
-  }
-});
-
-elements.platformFilter.addEventListener("input", filterPlatformOptions);
-elements.selectAllSites.addEventListener("click", () => {
-  elements.platformList.querySelectorAll('input[type="checkbox"]').forEach((checkbox) => {
-    checkbox.checked = true;
-  });
-  updateSelectedSiteCount();
-});
-elements.clearAllSites.addEventListener("click", () => {
-  elements.platformList.querySelectorAll('input[type="checkbox"]').forEach((checkbox) => {
-    checkbox.checked = false;
-  });
-  updateSelectedSiteCount();
-});
-
-document.querySelectorAll(".filter-btn").forEach((button) => {
-  button.addEventListener("click", () => {
-    activeFilter = button.dataset.filter;
-    document.querySelectorAll(".filter-btn").forEach((filterButton) => {
-      const selected = filterButton === button;
-      filterButton.classList.toggle("active", selected);
-      filterButton.setAttribute("aria-pressed", String(selected));
+  try {
+    const historical = Boolean(snapshot.isHistorical);
+    const contents = format === "csv"
+      ? serializeResultsCsv(snapshot, { historical })
+      : serializeResultsJson(snapshot, { historical });
+    const blob = new Blob([contents], {
+      type: format === "csv" ? "text/csv;charset=utf-8" : "application/json;charset=utf-8",
     });
-    renderResults();
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const username = normalizeUsername(snapshot.username).replace(/[^A-Za-z0-9._-]/g, "_");
+    link.href = objectUrl;
+    link.download = `sherlockfree-${username}-results.${format}`;
+    document.body.append(link);
+    link.click();
+    window.setTimeout(() => {
+      link.remove();
+      URL.revokeObjectURL(objectUrl);
+    }, 1000);
+    elements.resultsActionStatus.textContent = `${format.toUpperCase()} export started; check your browser downloads.`;
+  } catch (error) {
+    elements.resultsActionStatus.textContent = `Results could not be exported: ${error instanceof Error ? error.message : "download failed."}`;
+  }
+}
+
+function submitFeedback(event) {
+  event.preventDefault();
+  const message = elements.feedbackMessage.value.trim();
+  if (!message) {
+    elements.feedbackMessage.focus();
+    elements.feedbackStatus.textContent = "Please enter a feedback message before continuing.";
+    return;
+  }
+
+  const topic = elements.feedbackTopic.value;
+  const body = [
+    `Feedback type: ${topic}`,
+    ...(elements.feedbackName.value.trim() ? [`Name: ${elements.feedbackName.value.trim()}`] : []),
+    ...(elements.feedbackEmail.value.trim() ? [`Reply email: ${elements.feedbackEmail.value.trim()}`] : []),
+    "",
+    message,
+    "",
+    "Sent from SherlockFree.",
+  ].join("\n");
+  const subject = `SherlockFree — ${topic}`;
+  const gmailParams = new URLSearchParams({
+    view: "cm",
+    fs: "1",
+    to: FEEDBACK_EMAIL,
+    su: subject,
+    body,
   });
+  const emailParams = new URLSearchParams({ subject, body });
+  elements.feedbackEmailLink.href = `https://mail.google.com/mail/?${gmailParams.toString()}`;
+  elements.feedbackMailtoLink.href = `mailto:${FEEDBACK_EMAIL}?${emailParams.toString()}`;
+  elements.feedbackStatus.textContent = "Your Gmail draft should open. Review it and press Send there; if Gmail does not open, use the default email app link.";
+  elements.feedbackEmailLink.click();
+}
+
+async function loadSites() {
+  setUiState("IDLE");
+  updateLiveSearchStatus();
+  try {
+    const response = await fetch("./sites.json", { cache: "no-cache" });
+    if (!response.ok) throw new Error(`Could not load sites.json (HTTP ${response.status}).`);
+    sites = isValidRegistry(await response.json());
+    configureCategoryFilter();
+    loadFilterPreferences();
+    elements.totalCount.textContent = String(sites.length);
+    elements.pendingCount.textContent = String(sites.length);
+    elements.progressBar.max = sites.length;
+    elements.sitesLoaded.textContent = `${sites.length} websites configured`;
+    elements.searchButton.disabled = false;
+    elements.searchButton.textContent = "Start search";
+    resetDashboard();
+    renderResults(createPendingResults());
+    await refreshSearchHistory();
+  } catch (error) {
+    console.error("Could not load the website registry.", error);
+    elements.sitesLoaded.textContent = "Registry unavailable";
+    elements.searchError.textContent = error instanceof Error ? error.message : "The website registry could not be loaded.";
+    elements.searchError.hidden = false;
+    elements.searchButton.disabled = true;
+    setUiState("FAILED");
+  }
+}
+
+window.addEventListener("online", updateLiveSearchStatus);
+window.addEventListener("offline", updateLiveSearchStatus);
+
+elements.form.addEventListener("submit", submitSearch);
+elements.cancelButton.addEventListener("click", () => {
+  if (!activeSession || !["VALIDATING", "INITIALIZING", "SEARCHING"].includes(activeSession.state)) return;
+  activeSession.cancel();
+  elements.cancelButton.disabled = true;
+  elements.resultMessage.textContent = "Cancelling active requests…";
+});
+elements.siteSearch.addEventListener("input", refreshVisibleResults);
+elements.categoryFilter.addEventListener("change", refreshVisibleResults);
+elements.statusFilter.addEventListener("change", refreshVisibleResults);
+elements.copyFoundLinksButton.addEventListener("click", copyFoundLinks);
+elements.exportCsvButton.addEventListener("click", () => downloadResults("csv"));
+elements.exportJsonButton.addEventListener("click", () => downloadResults("json"));
+elements.clearHistoryButton.addEventListener("click", clearSavedSearchHistory);
+elements.feedbackForm.addEventListener("submit", submitFeedback);
+historyChannel?.addEventListener("message", (event) => {
+  if (event.data?.type === "history-changed") {
+    void refreshSearchHistory("Search history synced from another tab.");
+  }
+});
+window.addEventListener("pagehide", () => {
+  activeSession?.cancel();
+  historyChannel?.close();
 });
 
-elements.copyButton.addEventListener("click", () => void copyFoundLinks());
-elements.exportButton.addEventListener("click", downloadResults);
-
-renderHistory();
-void loadSites();
+loadSites();
