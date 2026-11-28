@@ -503,6 +503,10 @@ function showHistoricalResults(searchId) {
     elements.historyStatus.textContent = "That saved search is no longer available.";
     return;
   }
+  elements.siteSearch.value = "";
+  elements.categoryFilter.value = "ALL";
+  elements.statusFilter.value = "FOUND";
+  saveFilterPreferences();
   const currentSites = new Map(sites.map((site) => [site.name, site]));
   const results = new Map(record.results.map((savedResult) => {
     const site = currentSites.get(savedResult.siteName) || {
@@ -917,5 +921,11 @@ window.addEventListener("pagehide", () => {
   activeSession?.cancel();
   historyChannel?.close();
 });
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("./sw.js").catch((error) => {
+    console.warn("Offline shell support could not be registered.", error);
+  });
+}
 
 loadSites();

@@ -26,6 +26,7 @@ import {
 const sites = JSON.parse(await readFile(new URL("../sites.json", import.meta.url), "utf8"));
 const github = sites.find((site) => site.name === "GitHub");
 const instagram = sites.find((site) => site.name === "Instagram");
+const telegram = sites.find((site) => site.name === "Telegram");
 const verifiedSites = sites.filter((site) => site.verificationCapability === "official_api_identity");
 const apiUser = (login) => ({ login, html_url: `https://github.com/${login}` });
 
@@ -215,6 +216,10 @@ test("registry has 64 unique, structurally valid HTTPS profile and detection URL
   }
   assert.equal(sites.filter((site) => site.verificationStatus === "response-signatures-verified").length, 9);
   assert.equal(sites.filter((site) => site.verificationStatus === "untested").length, 55);
+  assert.equal(telegram.detectionUrlTemplate, "https://t.me/{username}");
+  assert.equal(telegram.profileUrlTemplate, "https://t.me/{username}");
+  assert.equal(telegram.verificationCapability, "profile_probe_only");
+  assert.equal(telegram.corsCompatibility, "no");
   const incorrectApiProfile = {
     ...sites.find((site) => site.name === "Codeberg"),
     profileUrlTemplate: "https://codeberg.org/users/{username}",
@@ -381,6 +386,20 @@ test("Bluesky only accepts its exact missing-profile error signature", async () 
   assert.match(result.detail, /unrecognized HTTP 400/);
 });
 
+test("Bluesky's exact invalid-identifier response is NOT_FOUND, unrelated 400 responses are errors", async () => {
+  const bluesky = sites.find((site) => site.name === "Bluesky");
+  const username = "fixture-user";
+  const invalidIdentifier = createSiteRun(bluesky, username, async () =>
+    apiResponse(bluesky, username, 400, {
+      error: "InvalidRequest",
+      message: `Invalid app.bsky.actor.getProfile params: Invalid AT identifier (got "${username}")`,
+    }),
+  );
+  const result = (await invalidIdentifier.start()).results[0];
+  assert.equal(result.status, SITE_STATES.NOT_FOUND);
+  assert.match(result.evidence, /invalid AT identifier/);
+});
+
 test("platform-specific impossible username syntax returns NOT_FOUND without a request", async () => {
   const github = sites.find((site) => site.name === "GitHub");
   const hackerNews = sites.find((site) => site.name === "Hacker News");
@@ -464,11 +483,13 @@ test("only the GitHub API's configured 404 signature returns NOT_FOUND", async (
 
 test("unverified profile probes report BLOCKED, never inferred FOUND or NOT_FOUND", async () => {
   for (const status of [200, 404]) {
-    const session = createRun({
-      sites: [instagram],
-      fetchImpl: async (url) => response(status, {}, { url }),
-    });
-    assert.equal((await session.start()).results[0].status, SITE_STATES.BLOCKED);
+    for (const site of [instagram, telegram]) {
+      const session = createRun({
+        sites: [site],
+        fetchImpl: async (url) => response(status, {}, { url }),
+      });
+      assert.equal((await session.start()).results[0].status, SITE_STATES.BLOCKED, `${site.name} HTTP ${status}`);
+    }
   }
 });
 

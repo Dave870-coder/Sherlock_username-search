@@ -11,6 +11,9 @@
   --muted: #9aa5b5;
   --accent: #9bd86c;
   --accent-dark: #23351c;
+  --gold: #dcae52;
+  --gold-light: #f4d58a;
+  --gold-dark: #7a5b20;
 }
 
 * { box-sizing: border-box; }
@@ -18,8 +21,8 @@
 body {
   margin: 0;
   background:
-    radial-gradient(ellipse at 50% -10%, rgb(91 137 61 / 22%), transparent 38rem),
-    radial-gradient(ellipse at 100% 38%, rgb(49 91 103 / 10%), transparent 34rem),
+    radial-gradient(ellipse at 50% -10%, rgb(220 174 82 / 13%), transparent 38rem),
+    radial-gradient(ellipse at 100% 38%, rgb(89 143 146 / 12%), transparent 34rem),
     #10141c;
 }
 
@@ -71,7 +74,7 @@ main { max-width: 1080px; padding: 0 28px; margin: 0 auto; }
 h1 { margin: 0; font-size: clamp(38px, 7vw, 66px); line-height: 1.02; letter-spacing: -.06em; }
 h1 span {
   color: transparent;
-  background: linear-gradient(100deg, #c0f27c 10%, #91d69d 58%, #77c8c0);
+  background: linear-gradient(100deg, #f4d58a 5%, #dcae52 48%, #8bc7a1 78%, #77c8c0);
   background-clip: text;
   -webkit-background-clip: text;
 }
@@ -412,15 +415,20 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 99px; }
   justify-content: center;
   gap: 10px;
   padding: 0 17px;
-  color: #11180e;
-  background: linear-gradient(110deg, #b8ed76, #9bd86c);
+  color: #211708;
+  background: linear-gradient(110deg, var(--gold-light), var(--gold));
   border: 0;
   border-radius: 9px;
-  box-shadow: 0 7px 20px rgb(155 216 108 / 17%);
+  box-shadow: 0 7px 22px rgb(220 174 82 / 24%), inset 0 1px 0 rgb(255 255 255 / 30%);
   font-size: 12px;
   font-weight: 800;
   cursor: pointer;
 }
+.feedback-submit:hover:not(:disabled) {
+  background: linear-gradient(110deg, #ffe2a2, #e1b85e);
+  box-shadow: 0 9px 26px rgb(220 174 82 / 34%);
+}
+.feedback-submit:focus-visible { outline: 2px solid #ffe8af; outline-offset: 3px; }
 .feedback-submit span, .feedback-actions a span { font-size: 14px; transition: transform .18s ease; }
 .feedback-submit:hover span, .feedback-actions a:hover span { transform: translate(2px, -2px); }
 .feedback-actions a {

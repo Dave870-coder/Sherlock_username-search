@@ -95,14 +95,15 @@
       "Official AppView profile response handle matches the requested username"
     ],
     "negativeResponseIndicators": [
-      "HTTP 400 InvalidRequest response has the exact Profile not found message"
+      "HTTP 400 InvalidRequest response has the exact Profile not found message",
+      "HTTP 400 InvalidRequest response has the exact Invalid AT identifier message for the requested username"
     ],
     "corsCompatibility": "yes",
     "lastVerificationDate": "2026-11-28",
     "verificationStatus": "response-signatures-verified",
     "timeoutMs": 7000,
     "verificationCapability": "official_api_identity",
-    "verificationLimitations": "The public AppView API confirms the exact current handle. API availability, rate limits, and handle changes can affect results.",
+    "verificationLimitations": "The public AppView API confirms the exact current handle. Exact missing-profile and invalid-identifier responses are handled separately; availability, rate limits, and handle changes can affect results.",
     "lastTestedDate": "2026-11-28"
   },
   {
@@ -182,13 +183,13 @@
     "detectionMethod": "cors_profile_page_unvalidated",
     "positiveResponseIndicators": [],
     "negativeResponseIndicators": [],
-    "corsCompatibility": "unknown",
+    "corsCompatibility": "no",
     "lastVerificationDate": null,
     "verificationStatus": "untested",
     "timeoutMs": 7000,
     "verificationCapability": "profile_probe_only",
-    "verificationLimitations": "No validated site-specific identity signatures are configured. A readable profile response cannot confirm existence; browser CORS compatibility is unknown.",
-    "lastTestedDate": null
+    "verificationLimitations": "Telegram profile pages do not expose a documented public username-lookup API for anonymous browser searches. The tested t.me page response has no Access-Control-Allow-Origin header, so browser checks are BLOCKED; the direct profile link remains available for manual verification.",
+    "lastTestedDate": "2026-11-28"
   },
   {
     "name": "GitHub",

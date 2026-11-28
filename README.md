@@ -2,6 +2,8 @@
 
 SherlockFree is a static, browser-only username profile checker for GitHub Pages. Searches make live public HTTP requests from the user's browser; it has no server, accounts, API keys, paid services, proxies, demo search mode, or hidden substitute results.
 
+No static website can promise uninterrupted operation for 20 years: third-party APIs, CORS policies, usernames, and site availability can change. SherlockFree uses a verified-only engine, a 64-entry versioned registry, safe failure states, a deploy-time test suite, and a cached offline shell to reduce breakage. External-search availability still requires periodic maintenance.
+
 ## Run locally
 
 Serve this folder over HTTP so the browser can load `sites.json`:
@@ -28,30 +30,30 @@ All asset and registry paths are relative, so deployment works from a repository
 
 `sites.json` contains exactly 64 definitions across social media, developer platforms, professional networks, gaming, forums, creative portfolios, video and music, and general communities. Each entry declares its profile URL, direct detection URL, method, response indicators, CORS status, verification capability and limitations, timeout, and tested/verification dates.
 
-**Validation evidence recorded on 2026-11-27:**
+**Local validation evidence recorded on 2026-11-28 (no GitHub Pages deployment):**
 
 | Measure | Result |
 | --- | ---: |
 | Configured websites | 64 |
 | Official API adapters with identity signatures | 9 |
 | Direct profile probes without verified signatures | 55 |
-| Browser-readable positive and negative API samples | 8 of 8 originally verified adapters; Bluesky verified separately |
-| Local live search smoke run (`torvalds`) | 64 attempted: 3 found, 5 not found, 56 blocked, 0 errors (before Bluesky) |
-| Automated engine tests | 32 passing |
-| 64-site mocked engine execution | 64 attempted, bounded concurrency verified |
-| GitHub Pages deployment tested | No |
+| Browser-readable positive and negative API samples | 8 of 8 original adapters; Bluesky verified separately |
+| Automated engine tests | 33 passing |
+| 64-site mocked engine execution | All sites attempted; bounded concurrency verified |
+| GitHub Pages artifact | Locally assembled and checked under the repository subpath; all 9 published files and relative references resolved |
+| Production Pages deployment and browser test | Not performed |
 
-The browser-readable adapters use the official public APIs for GitHub, GitLab, Codeberg, DEV Community, Hacker News, Lichess, Wikipedia, and Speedrun.com. Positive and negative response signatures and browser reads were checked on 2026-11-27. The positive samples included known public accounts such as `torvalds` (GitHub), `forgejo` (Codeberg), `ben` (DEV), `pg` (Hacker News), `DrNykterstein` (Lichess), `Jimbo Wales` (Wikipedia), and `KAMIYA` (Speedrun.com). Browser CORS support was tested from the local browser, not every possible user origin or a deployed GitHub Pages site; `corsCompatibility: "yes"` describes that test, not a guarantee of future access.
+The browser-readable adapters use the official public APIs for GitHub, GitLab, Codeberg, DEV Community, Hacker News, Lichess, Wikipedia, and Speedrun.com. Positive and negative response signatures and browser reads for these adapters were checked on 2026-11-27. The positive samples included known public accounts such as `torvalds` (GitHub), `forgejo` (Codeberg), `ben` (DEV), `pg` (Hacker News), `DrNykterstein` (Lichess), `Jimbo Wales` (Wikipedia), and `KAMIYA` (Speedrun.com). Browser CORS support was tested from the local browser, not every possible user origin or a deployed GitHub Pages site; `corsCompatibility: "yes"` describes that test, not a guarantee of future access.
 
-Since that 2026-11-27 validation, Bluesky was added using its official public AppView `getProfile` API. A live public-profile lookup, its exact missing-profile error response, and the CORS allow-origin response for the intended GitHub Pages origin were checked on 2026-11-28. This is not a deployed-browser end-to-end test. The current registry has 9 verified API adapters and 55 profile probes without verified identity signatures; 32 automated tests pass, including the updated 64-site mock run. GitHub and Hacker News now classify usernames outside their account-ID syntax as `NOT_FOUND` without making an invalid API request.
+Since that 2026-11-27 validation, Bluesky was added using its official public AppView `getProfile` API. A live public-profile lookup, its exact missing-profile and invalid-identifier error responses, and the CORS allow-origin response for the intended GitHub Pages origin were checked on 2026-11-28. This is not a deployed-browser end-to-end test. The current registry has 9 verified API adapters and 55 profile probes without verified identity signatures; 33 automated tests pass, including the updated 64-site mock run. GitHub and Hacker News classify usernames outside their account-ID syntax as `NOT_FOUND` without making invalid API requests.
 
 The other 55 sites remain in the registry and their configured public profile URLs are attempted, but no verified identity adapter is available for them. Readable profile responses, generic 404 responses, and redirects are reported as `BLOCKED`, not inferred as `FOUND` or `NOT FOUND`. Browser/network fetch failures are also `BLOCKED` because CORS and network failures cannot reliably be distinguished. Server failures, timeouts, malformed supported-API responses, and unexpected technical failures are `ERROR`.
 
-Instagram is included in the 64-site registry and has a direct profile URL for manual opening, but it remains a profile probe rather than an identity-verified adapter. Its public profile-page response cannot safely prove account ownership or exact identity in the browser. The Instagram Platform API requires a supported app/account integration and is not configured as a username-search API for the public static site.
+Instagram and Telegram are included in the 64-site registry and have direct profile links for manual opening, but remain profile probes rather than identity-verified adapters. Their public profile pages cannot safely confirm exact usernames in this browser-only app. Telegram's Bot API requires a bot token and does not provide anonymous public username lookup; its t.me profile page also does not return browser CORS permission. Those checks are honestly reported as `BLOCKED`, never counted as verified matches.
 
 The static engine processes every entry in the 64-site registry once per search, with a six-request concurrency limit. Invalid definitions become visible `ERROR` results without a network request; valid definitions are attempted, and one site's failure does not stop the rest. The live dashboard counts attempted, checking, pending, found, not found, blocked, and errored sites. Progress is based on finalized result records, while attempted counts sites with at least one fetch, not raw retries. The supported site states are `PENDING`, `CHECKING`, `FOUND`, `NOT_FOUND`, `BLOCKED`, and `ERROR`; session states are `IDLE`, `VALIDATING`, `INITIALIZING`, `SEARCHING`, `COMPLETED`, `CANCELLED`, and `FAILED`.
 
-The dashboard's blocked, error, found, and not-found totals are calculated from the current real search session. They are not precomputed because results depend on browser CORS policy, site availability, and rate limits. Automated tests use controlled mock responses and validate classifications; they do not claim universal live reachability. GitHub Pages deployment and a production-origin end-to-end search have not been tested.
+The dashboard's blocked, error, found, and not-found totals are calculated from the current real search session. They are not precomputed because results depend on browser CORS policy, site availability, and rate limits. Automated tests use controlled mock responses and validate classifications; they do not claim universal live reachability. The Pages artifact has been checked locally at a repository-style subpath, but no production deployment or production-origin end-to-end search has been performed. No code has been pushed for deployment.
 
 `BLOCKED` results remain visible in the dashboard and site cards, with a link to the configured official profile page for manual viewing. Opening that link does not change the result or verify the account. Only validated `FOUND` results are reported as confirmed matches.
 

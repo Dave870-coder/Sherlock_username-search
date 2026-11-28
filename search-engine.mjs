@@ -649,6 +649,17 @@ async function getSiteOutcome(site, username, parentSignal, options, urls) {
               attempts,
             };
           }
+          if (
+            errorBody?.error === "InvalidRequest" &&
+            errorBody?.message === `Invalid app.bsky.actor.getProfile params: Invalid AT identifier (got "${username}")`
+          ) {
+            return {
+              status: SITE_STATES.NOT_FOUND,
+              evidence: "Official Bluesky AppView API rejected the requested text as an invalid AT identifier.",
+              ...urls,
+              attempts,
+            };
+          }
           return {
             status: SITE_STATES.ERROR,
             detail: "Bluesky returned an unrecognized HTTP 400 response.",

@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 0"
 
 permissions:
   contents: read
@@ -31,7 +33,7 @@ jobs:
       - name: Assemble static site
         run: |
           mkdir -p _site
-          cp index.html app.js search-engine.mjs history-store.mjs result-export.mjs style.css favicon.svg sites.json _site/
+          cp index.html app.js search-engine.mjs history-store.mjs result-export.mjs style.css favicon.svg sites.json sw.js _site/
           test -s _site/index.html
           test -s _site/sites.json
       - name: Configure Pages
