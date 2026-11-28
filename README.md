@@ -21,7 +21,7 @@ Run the mock-based engine and registry suite with `npm test`. It uses Node's bui
 The workflow in `.github/workflows/pages.yml` publishes the static site to GitHub Pages when changes are pushed to `main`.
 
 1. Push the files to the repository's `main` branch.
-2. If Pages is not enabled yet, the workflow enables it and configures GitHub Actions as the source automatically.
+2. In **Settings → Pages**, select **GitHub Actions** as the source if Pages is not enabled yet. The workflow also requests automatic enablement when repository permissions allow it.
 3. Confirm the deployment workflow completes and open the Pages URL shown in the repository settings.
 
 All asset and registry paths are relative, so deployment works from a repository subpath.
